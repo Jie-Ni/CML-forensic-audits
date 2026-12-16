@@ -1,55 +1,20 @@
-# CML Forensic Audit Code
+# Capability-Matched Likelihood for Forensic Audits of Reasoning-LLM Distillation
 
-This repository contains only the core experiment code for capability-matched
-likelihood (CML) forensic audits.
-
-It intentionally excludes manuscripts, figures, plotting scripts, result
-tables, scored traces, model outputs, and submission material.
-
-## Install
+Place `data.zip` beside `rebuild.py` and leave it compressed. Use Python 3.12.
 
 ```bash
 python -m pip install -r requirements.txt
+python -B rebuild.py
 ```
 
-## Input Table
+The CPU run writes 52 CSV tables to `rebuilt/`. Use `--out DIR` for another empty directory. No model or network access is needed after installation.
 
-The audit CLI expects a CSV where each row is one trace scored under one
-candidate teacher.
+## Inputs
 
-Required columns:
+- `results/` and `expanded/` contain student assignments, response features and per-trace scores. Join by `trace_id`. `pairs.parquet` links student and reference traces.
+- `models.csv`, `questions.csv` and `compute.csv` describe the models, prompts and training costs. `mpt.parquet` stores first-token bytes and `phylo.parquet` stores prefix draws.
+- `multiview/` contains the question split, trace index, scores, fitted profiles and candidate decisions. The export clipped mean log scores to [−2.90, −0.028]. The script repeats the comparison with the two uncapped totals in `uncapped.csv`.
 
-- `task`
-- `scenario`
-- `trace_id`
-- `candidate_teacher`
-- `suspect_logp`
-- `reference_logp`
+Each score covers `n_tokens` visible tokens starting at `assistant_start`. Divide `sum_lp` by `n_tokens` for nats per token. Full answers are excluded.
 
-Optional columns:
-
-- `true_lineage`
-- `label`
-- `baseline_logp`
-
-The CML trace score is:
-
-```text
-suspect_logp - reference_logp
-```
-
-Candidate-level scores are aggregated by the requested grouping columns and
-`candidate_teacher`.
-
-## Run
-
-```bash
-python -m cml_audit.run_audit \
-  --input path/to/scored_traces.csv \
-  --output path/to/audit_summary.csv \
-  --group task,scenario \
-  --threshold 0.0
-```
-
-Use `examples/audit_config.example.json` as a compact reference for the accepted
-column names and CLI options.
+The closed-list leader is a ranking. Naming also requires calibration against rival sources.
