@@ -2,13 +2,14 @@
 
 import argparse
 import itertools
+from math import comb
 from pathlib import Path
 
 import expanded_analysis as expanded
 import multiview_analysis as multiview
 import numpy as np
 import pandas as pd
-from scipy.stats import beta
+from scipy.stats import beta, mannwhitneyu
 
 BASE = Path(__file__).resolve().parent
 R = "results"
@@ -40,7 +41,7 @@ def load() -> pd.DataFrame:
     s = expanded.scores(R)
     st = expanded.roster(R)
     p = expanded.pairs(t.trace_id)
-    assert len(t) == 9600 and len(s) == 39800 and set(t.trace_id) == set(s.trace_id)
+    assert len(t) == 16800 and len(s) == 68600 and set(t.trace_id) == set(s.trace_id)
     assert st.training_instance_id.is_unique
     t = t.merge(
         st[["panel", "student_id", "history", "train_seed"]],
@@ -66,7 +67,7 @@ def load() -> pd.DataFrame:
         t[(t.src == "B") & (t.panel != "E_ref")][["panel", "question_id", "trace_id"]],
         on=["panel", "question_id"],
     )
-    assert len(p) == len(pairs) == 22400 and set(
+    assert len(p) == len(pairs) == 29600 and set(
         zip(p.student_trace_id, p.reference_trace_id)
     ) == set(zip(pairs.trace_id_x, pairs.trace_id_y))
     return t.sort_values(["panel", "src", "run", "decoder", "j"]).reset_index(drop=True)
@@ -144,6 +145,29 @@ def ranked(a: pd.DataFrame, metric: str, xs: list, neg: pd.DataFrame) -> dict:
         tp0=int((x > 0).sum()),
         fp0=int((y > 0).sum()),
     )
+
+
+def math_ranges(a: pd.DataFrame, metric: str) -> dict:
+    def grouped(src: str) -> np.ndarray:
+        data = a.loc[a.src == src].pivot(index="student_id", columns="question_id", values=metric)
+        assert data.shape == (10, 200) and data.notna().all().all()
+        return data.to_numpy()
+
+    rng = np.random.default_rng(27765)
+    draws = rng.integers(10, size=(10000, 4, 10))
+    y = grouped("H")
+    cut = np.concatenate(
+        [np.quantile(y[ix], 0.99, axis=(1, 2)) for ix in np.split(draws[:, 3], 40)]
+    )
+    out = {}
+    for j, src in enumerate(T):
+        x = grouped(src)
+        areas = np.array([[auc(u, v) for v in y] for u in x])
+        paired = areas[draws[:, j, :, None], draws[:, 3, None, :]].mean(axis=(1, 2))
+        above = np.stack([1 - np.searchsorted(np.sort(u), cut, "right") / len(u) for u in x])
+        tpr = np.take_along_axis(above.T, draws[:, j], axis=1).mean(axis=1)
+        out[src] = np.stack([paired, tpr])
+    return out
 
 
 def samples(a: pd.DataFrame, metric: str, xs: list) -> tuple:
@@ -278,6 +302,7 @@ def run(dest: Path) -> None:
     refcmp = compare(g, b)
     save("swap", refcmp)
     ranks = []
+    math_draws = {}
     rot = []
     ci = []
     for task, table in [("GSM8K", g), ("MATH", m)]:
@@ -304,6 +329,12 @@ def run(dest: Path) -> None:
                                 group=k, difference=np.average(prior - ad, weights=f), lo=lo, hi=hi
                             )
                         )
+                else:
+                    if met not in math_draws:
+                        math_draws[met] = math_ranges(table, met)
+                    ad, td = np.mean([math_draws[met][v] for v in xs], axis=0)
+                    stat["auc_lo"], stat["auc_hi"] = np.quantile(ad, [0.025, 0.975])
+                    stat["tp_lo"], stat["tp_hi"] = np.quantile(td, [0.025, 0.975])
                 ranks.append(dict(task=task, group=k, score=met, **stat))
     save("detection", ranks)
     save("paired_areas", ci)
@@ -490,6 +521,12 @@ def run(dest: Path) -> None:
             k = int((sub[key] > 0).sum())
             lo, hi = cp(k, len(sub))
             signs.append(dict(src=tag, score=key, k=k, n=len(sub), lo=lo, hi=hi))
+    mh = aggregate(m)
+    assert mh.train_seed.nunique() == len(mh) == 40
+    for src, sub in mh.groupby("src"):
+        k = int((sub.D > 0).sum())
+        lo, hi = cp(k, len(sub))
+        signs.append(dict(src="MATH_" + src, score="D", k=k, n=len(sub), lo=lo, hi=hi))
     save("student_signs", signs)
     perm = []
     for key in ["D", "CML"]:
@@ -506,6 +543,12 @@ def run(dest: Path) -> None:
                     total=len(stats),
                 )
             )
+    control = mh.loc[mh.src == "H", "D"]
+    treated = mh.loc[mh.src != "H", "D"]
+    assert mh.D.is_unique
+    total = comb(len(mh), len(control))
+    p = mannwhitneyu(control, treated, alternative="less", method="exact").pvalue
+    perm.append(dict(method="D", src="MATH_all", lower=round(p * total), total=total))
     save("permutation", perm)
     extra = []
     for src0 in sources:
